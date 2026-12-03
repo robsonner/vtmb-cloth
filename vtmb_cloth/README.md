@@ -1,4 +1,4 @@
-# VTMB Cloth — Blender add-on 0.10.3
+# VTMB Cloth - Blender add-on 0.10.7
 
 Create and edit cloth for Vampire: The Masquerade – Bloodlines on the existing
 render mesh and real skeleton. The add-on reads and writes the project's
@@ -19,7 +19,7 @@ Development is concluded for now; broader regression testing remains deferred.
 - A complete source project: QC, REF, real skeleton, materials/UVs and associated
   animations/physics/capsules. Existing cloth additionally needs its `.vcloth`.
 
-Install `vtmb_cloth-0.10.3.zip` using Blender **Preferences > Add-ons > Install
+Install `vtmb_cloth-0.10.7.zip` using Blender **Preferences > Add-ons > Install
 from Disk** (in the Add-ons menu), then enable **VTMB Cloth**. Restart Blender
 after upgrading. Open the 3D View sidebar with **N**, then select **VTMB Cloth**.
 Install the ZIP, not the individual Python files. The package does not include
@@ -29,16 +29,17 @@ Source Tools, the compiler or game assets.
 
 1. Work on a copy of the complete source project and save a `.blend` backup.
 2. Import its QC with Source Tools, or import the appropriate REF and skeleton.
-3. Keep the paired REF SMD beside the imported `.vcloth`, with the same filename
-   stem (for example `coat.smd` and `coat.vcloth`). No REF filename is stored in
+3. For **Add Cloth Region**, keep the original REF SMD beside the imported
+   `.vcloth` with the same stem (for example `coat.smd` and `coat.vcloth`).
+   No REF filename is stored in
    VCLOTH; obsolete `reference_smd` and unused `source_model` fields are
    ignored and omitted on export.
    Rename both files together when working in Blender. The compiler uses the
    explicit QC model/source bindings, including independently named files.
-   Generation/export verifies the skeleton against a
-   disposable import of that REF SMD. Float32 import roundoff is tolerated;
-   bone names, hierarchy and bone options must still match exactly. Nearby QC,
-   ragdoll physics and capsule files do not determine this reference-pose proof.
+   For newly generated cloth, paired export uses the pose from the same
+   Source Tools export. A sidecar-only export checks the skeleton against
+   a disposable import of the selected REF, allowing float32 import
+   roundoff and requiring matching bone names, hierarchy and bone options.
 4. Use one unsplit, triangulated REF with its real Armature modifier. Keep unit
    object scale, original axes/origin, Basis active and neutral shape keys.
 5. For capsule placement and export, use the armature's **Rest Position**.
@@ -71,7 +72,7 @@ UVs and skinning intact.
 7. Click **Finish Selection**, then **Generate Added Cloth**. Start with the
    existing default parameters. The existing simulation is retained, and the
    new disconnected network shares its time-step scale and instance.
-8. After success, click **Export REF + VCLOTH** in Object Mode. Export/compile
+8. After success, click **Export REF SMD + VCLOTH** in Object Mode. Export/compile
    as described below. Capsule export is separate.
 
 **Change Surface** captures the currently selected faces again and resets
@@ -134,11 +135,18 @@ Choose **Task > Create New Cloth**. If existing data is loaded, unload it
 explicitly. This task creates a new graph and does not preserve an old skirt's
 simulation; use **Add Cloth Region** when preservation is required.
 
-Capture the complete selected triangular surface, then set its attachment
-vertices, click **Finish Selection**, and **Generate Cloth - Choose REF SMD**.
-Choose a valid bind-pose REF SMD for the same skeleton. Every connected cloth
-region needs an attachment path, and any selected cloth vertex shared with
-unselected rigid faces must be attached. An active UV map and one to three
+Capture the complete selected triangular surface. The panel counts automatic
+anchors at vertices shared with unselected rigid faces. To add optional
+anchors, select vertices and click **Add Attachment Points**. **Change
+Additional Attachment Points** replaces that optional selection. Clear the
+vertex selection and use it to keep only the automatic anchors.
+
+For an isolated surface, select anchors manually and click **Set Attachment
+Points**. Every connected cloth region needs an attachment path. Leave at
+least one cloth vertex free. Click **Finish Selection** and **Generate Cloth**.
+Generation uses the Blender mesh and rest rig. Source Tools writes the first
+SMD during the paired export, which uses its pose for the VCLOTH as well.
+An active UV map and one to three
 positive real-bone influences per REF point are required.
 
 For a new QC setup, add a source block matching the exported filenames:
@@ -158,16 +166,23 @@ project authoring choices, not recovered Troika production settings.
 ## Export and compile
 
 1. Finish generation or apply/restore shape edits. Return to Object Mode.
-2. Click **Export REF + VCLOTH**, choose the REF filename and an existing
-   parent directory. Keep the original REF filename for an existing QC.
+2. Click **Export REF SMD + VCLOTH** and choose an existing output directory.
+   The REF stem comes from the loaded cloth source, or from the REF object
+   name for newly generated cloth. Use that stem in the QC.
 3. The add-on creates a new `<REF-stem>_vtmb_sources` folder containing the
    matched `.smd`, `.vcloth` and `export-report.json`. Existing folders are
    rejected rather than overwritten; use another output location for a repeat.
-4. Place that pair in a copy of the complete QC project. Keep its animations,
+4. If you want to keep your current REF SMD, click **Export VCLOTH for Existing
+   REF SMD** instead and select the file used by your QC. The add-on checks
+   the full geometry, winding, UVs, normals, skin weights and bind pose.
+   It saves one sidecar in a fresh `<REF-stem>_vtmb_cloth` folder beside
+   the selected SMD. Copy the new sidecar to your QC project and point the
+   cloth source at it. Export the pair if you changed the REF geometry.
+5. Place the exported sources in a copy of the complete QC project. Keep its animations,
    physics, materials and any procedural-bone files available.
-5. Export changed `_CAPSULES.smd` separately through Source Tools and place it
+6. Export changed `_CAPSULES.smd` separately through Source Tools and place it
    alongside the QC. See [Capsule guide](CAPSULES.md).
-6. Compile with the project's compiler and test movement/collisions in game.
+7. Compile with the project's compiler and test movement/collisions in game.
 
 Example, run from the copied QC directory with your actual executable/game paths:
 

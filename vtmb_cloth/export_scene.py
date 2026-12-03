@@ -9,7 +9,7 @@ import uuid
 from array import array
 from pathlib import Path
 import bpy
-from . import attachment, export, pose_proof, schema
+from . import attachment, export, pose_proof, smd
 from .schema import require
 
 
@@ -167,15 +167,16 @@ class Capture:
             self.busy=False
 
 
-def export_sources(context, output_directory, reference_name, document):
-    """Publish a NEW folder atomically after complete actual-file validation."""
-    scene_name=context.scene.name
+def export_target(context, document):
+    require(context.mode=='OBJECT','Switch to Object Mode before exporting')
     settings=context.scene.vtmb_cloth
     require(settings.geometry_session is None, 'Update cloth or restore geometry positions before exporting')
-    source_document = schema.loads(settings.geometry_origin.as_string()) if settings.geometry_origin else document
     objects=attachment.validate(settings,context.scene,document)
     require(len(objects)==1,'This release exports one unsplit REF object')
-    obj=objects[0]
+    return objects[0]
+
+
+def check_ref(context, obj):
     require(context.mode=='OBJECT','Switch to Object Mode before exporting')
     modifiers=[m for m in obj.modifiers if m.type=='ARMATURE']
     require(len(modifiers)==1 and len(obj.modifiers)==1,'Unchanged export supports only the real Armature modifier')
@@ -184,113 +185,172 @@ def export_sources(context, output_directory, reference_name, document):
             'Unsupported Armature skinning settings')
     rig=modifier.object
     require(context.scene.objects.get(rig.name)==rig,'Reference armature must belong to the current scene')
-    visibility={item.name:(item.hide_viewport,item.hide_select,item.hide_get(view_layer=context.view_layer))
-                for item in (obj,rig)}
+    pose_proof.validate_rig(rig)
     require(obj.data.shape_keys is None or all(k.value==0 for k in obj.data.shape_keys.key_blocks),
             'Set shape-key values to zero before unchanged export')
-    output_directory=Path(output_directory).resolve()
-    require(not output_directory.exists(),'Output folder already exists; choose a new export location/name')
-    require(output_directory.parent.is_dir(),'Choose an existing parent directory')
-    require(Path(reference_name).name==reference_name and reference_name.lower().endswith('.smd'), 'Invalid REF filename')
+    return rig
+
+
+def export_raw(context, obj, directory, capture=None):
+    """Run Source Tools for one REF and restore Blender state before returning."""
+    scene_name=context.scene.name
+    rig=check_ref(context,obj)
+    visibility={item.name:(item.hide_viewport,item.hide_select,item.hide_get(view_layer=context.view_layer))
+                for item in (obj,rig)}
     vs=getattr(context.scene,'vs',None)
     fields=('export_path','export_format','up_axis','qc_compile')
     require(vs is not None and all(hasattr(vs,f) for f in fields),'Enable an SMD exporter exposing the Source Tools scene settings')
     operator=bpy.ops.export_scene.smd
     require('collection' in operator.get_rna_type().properties.keys(),'Installed SMD exporter lacks collection export capability')
     saved={f:getattr(vs,f) for f in fields}
-    reference_path=Path(settings.source_path).with_suffix('.smd')
-    require(reference_path.is_file(),'The paired original REF SMD is required for unchanged-pose proof')
-    generated = settings.generated_proof is not None
-    if generated:
-        proof = json.loads(settings.generated_proof.as_string())
-        require(proof['version'] == 1 and reference_path.resolve() == Path(proof['reference_path']).resolve(),
-                'Generated reference proof no longer matches the chosen REF SMD')
-        require(hashlib.sha256(reference_path.read_bytes()).hexdigest() == proof['sha256'],
-                'The generation reference SMD changed; restore its original file')
-        require(json.dumps(pose_proof.signature(rig), sort_keys=True) == json.dumps(proof['rest'], sort_keys=True),
-                'Generated cloth reference skeleton changed; output withheld')
+    skeleton_options=getattr(rig.data,'vs',None)
+    implicit_zero=getattr(skeleton_options,'implicit_zero_bone',None)
+    rig_name=rig.name
+    rig_subdirs={item.name:item.vs.subdir for item in context.scene.objects
+                 if item.type=='ARMATURE' and hasattr(getattr(item,'vs',None),'subdir')}
     selected=[o.name for o in context.selected_objects]
     active=context.view_layer.objects.active.name if context.view_layer.objects.active else None
     name='VTMB_STAGE_'+uuid.uuid4().hex
     ticket=uuid.uuid4().hex
-    capture=Capture(document,objects)
-    callback=capture.collect
-    report=None
+    callback=capture.collect if capture is not None else None
+    try:
+        collection=bpy.data.collections.new(name)
+        collection['vtmb_export_ticket']=ticket
+        context.scene.collection.children.link(collection)
+        collection.objects.link(obj)
+        # Exporters bake the real skeleton through selection operators.
+        # A hidden/unselectable rig can yield an empty bake even though its
+        # modifier and bones are valid. Link both dependencies into the
+        # temporary visible collection, without changing their ownership.
+        collection.objects.link(rig)
+        for item in (obj,rig):
+            item.hide_viewport=False
+            item.hide_select=False
+            item.hide_set(False,view_layer=context.view_layer)
+        context.scene.vs.export_path=str(directory)
+        context.scene.vs.export_format='SMD'
+        context.scene.vs.up_axis='Z'
+        context.scene.vs.qc_compile=False
+        if implicit_zero is not None:
+            skeleton_options.implicit_zero_bone=False
+        context.view_layer.update()
+        require(operator.poll(),'SMD exporter is not ready; refresh its export list and try again')
+        if callback is not None:
+            bpy.app.handlers.depsgraph_update_post.append(callback)
+        status=operator(collection=name)
+        require(status=={'FINISHED'},'SMD exporter did not finish; output withheld')
+        files=list(directory.rglob('*.smd'))
+        require(len(files)==1,'Exporter did not produce exactly one REF SMD')
+        return files[0]
+    finally:
+        if callback is not None and callback in bpy.app.handlers.depsgraph_update_post:
+            bpy.app.handlers.depsgraph_update_post.remove(callback)
+        scene=bpy.data.scenes.get(scene_name)
+        if scene:
+            for field,value in saved.items():
+                setattr(scene.vs,field,value)
+            current_rig=scene.objects.get(rig_name)
+            if current_rig is not None and implicit_zero is not None:
+                current_rig.data.vs.implicit_zero_bone=implicit_zero
+            for armature_name,subdir in rig_subdirs.items():
+                armature=scene.objects.get(armature_name)
+                if armature is not None:
+                    armature.vs.subdir=subdir
+        collection=bpy.data.collections.get(name)
+        if collection and collection.get('vtmb_export_ticket')==ticket:
+            bpy.data.collections.remove(collection)
+        # Object IDs can have been remapped by the exporter's Undo restore.
+        for current in context.view_layer.objects:
+            current.select_set(current.name in selected)
+        context.view_layer.objects.active=context.view_layer.objects.get(active) if active else None
+        for object_name,(hidden,unselectable,layer_hidden) in visibility.items():
+            item=context.view_layer.objects.get(object_name)
+            if item is not None:
+                item.hide_set(layer_hidden,view_layer=context.view_layer)
+                item.hide_viewport=hidden
+                item.hide_select=unselectable
+
+
+def export_sources(context, output_directory, reference_name, document):
+    """Publish a NEW folder atomically after complete actual-file validation."""
+    obj=export_target(context,document)
+    rig=check_ref(context,obj)
+    authored_rest=document.get('vtmb_cloth_pending_bind_pose')
+    if authored_rest is not None:
+        require(pose_proof.rest_digest(rig)==authored_rest,
+                'Reference skeleton changed since cloth generation; recapture and regenerate cloth')
+    before=pose_proof.signature(rig)
+    output_directory=Path(output_directory).resolve()
+    require(not output_directory.exists(),'Output folder already exists; choose another export location')
+    require(output_directory.parent.is_dir(),'Choose an existing output directory')
+    require(Path(reference_name).name==reference_name and reference_name.lower().endswith('.smd'), 'Invalid REF filename')
+    capture=Capture(document,[obj])
     cleanup_warnings=[]
     with staging_directory(output_directory.parent,cleanup_warnings) as stage:
-        require(stage.parent==output_directory.parent,'Invalid export staging directory')
         raw=stage/'raw'
         raw.mkdir()
+        raw_path=export_raw(context,obj,raw,capture)
+        obj=export_target(context,document)
+        rig=check_ref(context,obj)
+        require(pose_proof.signature(rig)==before,'Reference skeleton changed during export')
+        reference=None
+        if authored_rest is None:
+            reference=export.canonical_pose(document)
+            pose_proof.prove_live(context,rig,reference,stage,reconstructed=True)
+            export_target(context,document)
+        smd_text,vcloth_text,report=export.adapt(document,raw_path.read_text(encoding='utf-8-sig'),
+                                               capture.snapshots,reference_name,reference)
+        report.update(captured_states=len(capture.snapshots),capture_errors=capture.errors,
+                      normal_policy='preserved-source-corners',
+                      rest_pose_proof='Exported REF bind pose' if authored_rest is not None else 'Stored VCLOTH bind pose',
+                      spring_parameter_edits=json.loads(context.scene.vtmb_cloth.edit_log))
         publish=stage/'publish'
         publish.mkdir()
-        try:
-            original_reference=pose_proof.prove(context,modifier.object,reference_path,document,stage,source_document,
-                                               verify_reference_geometry=not generated)
-            # Control import changed the active/selected objects, not the REF.
-            obj=attachment.validate(context.scene.vtmb_cloth,context.scene,document)[0]
-            collection=bpy.data.collections.new(name)
-            collection['vtmb_export_ticket']=ticket
-            context.scene.collection.children.link(collection)
-            collection.objects.link(obj)
-            # Exporters bake the real skeleton through selection operators.
-            # A hidden/unselectable rig can yield an empty bake even though its
-            # modifier and bones are valid. Link both dependencies into the
-            # temporary visible collection, without changing their ownership.
-            rig=next(m.object for m in obj.modifiers if m.type=='ARMATURE')
-            require(rig is not None,'REF lost its armature during pose proof')
-            collection.objects.link(rig)
-            for item in (obj,rig):
-                item.hide_viewport=False
-                item.hide_select=False
-                item.hide_set(False,view_layer=context.view_layer)
-            context.scene.vs.export_path=str(raw)
-            context.scene.vs.export_format='SMD'
-            context.scene.vs.up_axis='Z'
-            context.scene.vs.qc_compile=False
-            context.view_layer.update()
-            require(operator.poll(),'SMD exporter is not ready; refresh its export list and try again')
-            bpy.app.handlers.depsgraph_update_post.append(callback)
-            status=operator(collection=name)
-            require(status=={'FINISHED'},'SMD exporter did not finish; output withheld')
-            # Exporter may restore an Undo snapshot: reacquire all RNA handles.
-            scene=bpy.data.scenes[scene_name]
-            attachment.validate(scene.vtmb_cloth,scene,document)
-            files=list(raw.rglob('*.smd'))
-            require(len(files)==1,'Exporter did not produce exactly one REF SMD')
-            raw_text=files[0].read_text(encoding='utf-8-sig')
-            smd_text,vcloth_text,report=export.adapt(document,raw_text,capture.snapshots,reference_name,original_reference)
-            report.update(captured_states=len(capture.snapshots),capture_errors=capture.errors,
-                          mode=('extended-owned-ref' if proof.get('operation') == 'append-region' else 'generated-owned-ref') if generated
-                               else ('authored-owned-ref' if scene.vtmb_cloth.geometry_origin else 'unchanged-owned-ref'),normal_policy='preserved-source-corners',
-                          rest_pose_proof=original_reference.get('_proof_context','REF SMD'),
-                          spring_parameter_edits=json.loads(scene.vtmb_cloth.edit_log))
-            (publish/reference_name).write_text(smd_text,encoding='utf-8',newline='\n')
-            (publish/Path(reference_name).with_suffix('.vcloth').name).write_text(vcloth_text,encoding='utf-8',newline='\n')
-            (publish/'export-report.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
-        finally:
-            if callback in bpy.app.handlers.depsgraph_update_post:
-                bpy.app.handlers.depsgraph_update_post.remove(callback)
-            scene=bpy.data.scenes.get(scene_name)
-            if scene:
-                for field,value in saved.items():
-                    setattr(scene.vs,field,value)
-            collection=bpy.data.collections.get(name)
-            if collection and collection.get('vtmb_export_ticket')==ticket:
-                bpy.data.collections.remove(collection)
-            # Object IDs can have been remapped by the exporter's Undo restore.
-            for current in context.view_layer.objects:
-                current.select_set(current.name in selected)
-            context.view_layer.objects.active=context.view_layer.objects.get(active) if active else None
-            for object_name,(hidden,unselectable,layer_hidden) in visibility.items():
-                item=context.view_layer.objects.get(object_name)
-                if item is not None:
-                    item.hide_set(layer_hidden,view_layer=context.view_layer)
-                    item.hide_viewport=hidden
-                    item.hide_select=unselectable
-        require(report is not None,'No validated output')
+        (publish/reference_name).write_text(smd_text,encoding='utf-8',newline='\n')
+        (publish/Path(reference_name).with_suffix('.vcloth').name).write_text(vcloth_text,encoding='utf-8',newline='\n')
+        (publish/'export-report.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
         require(not output_directory.exists(),'Output appeared during export; existing output retained')
         require(publish.resolve().parent==stage,'Invalid publish directory')
         os.rename(publish,output_directory)
     if cleanup_warnings:
         report['cleanup_warnings']=cleanup_warnings
     return report
+
+
+def export_sidecar(context, reference_path, document):
+    """Validate against the chosen REF and save a sidecar in a fresh folder."""
+    obj=export_target(context,document)
+    rig=check_ref(context,obj)
+    reference_path=Path(reference_path).resolve(strict=True)
+    require(reference_path.is_file() and reference_path.suffix.lower()=='.smd',
+            'Choose the REF SMD used by the QC')
+    original_bytes=reference_path.read_bytes()
+    authored_rest=document.get('vtmb_cloth_pending_bind_pose')
+    if authored_rest is not None:
+        require(pose_proof.rest_digest(rig)==authored_rest,
+                'Reference skeleton changed since cloth generation; recapture and regenerate cloth')
+    parent=reference_path.parent
+    stem=reference_path.stem
+    with staging_directory(parent) as stage:
+        if authored_rest is None:
+            reference=pose_proof.prove(context,rig,reference_path,document,stage,
+                                     verify_reference_geometry=False)
+            published=document
+        else:
+            reference=smd.loads(original_bytes.decode('utf-8-sig'))
+            published=export.finalize_bind_pose(document,reference)
+            pose_proof.prove_live(context,rig,reference,stage)
+        export_target(context,document)
+        payload=export.match_existing(published,reference)
+        require(reference_path.read_bytes()==original_bytes,'The selected REF SMD changed during validation')
+        publish=stage/'publish'
+        publish.mkdir()
+        filename=stem+'.vcloth'
+        (publish/filename).write_text(payload,encoding='utf-8',newline='\n')
+        destination=parent/(stem+'_vtmb_cloth')
+        suffix=2
+        while destination.exists():
+            destination=parent/f'{stem}_vtmb_cloth_{suffix}'
+            suffix+=1
+        os.rename(publish,destination)
+    return destination/filename

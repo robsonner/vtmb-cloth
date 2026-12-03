@@ -5,6 +5,14 @@ from pathlib import Path
 from .schema import require
 
 
+def rotation_xyzw(euler):
+    x, y, z = [v/2 for v in euler]
+    sx, sy, sz = math.sin(x), math.sin(y), math.sin(z)
+    cx, cy, cz = math.cos(x), math.cos(y), math.cos(z)
+    return [sx*cy*cz-cx*sy*sz, cx*sy*cz+sx*cy*sz,
+            cx*cy*sz-sx*sy*cz, cx*cy*cz+sx*sy*sz]
+
+
 def loads(text):
     lines = iter(enumerate(text.splitlines(), 1))
 

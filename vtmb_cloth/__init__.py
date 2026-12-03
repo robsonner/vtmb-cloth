@@ -1,16 +1,17 @@
 """VTMB Cloth file inspector; independent of Blender Source Tools."""
 bl_info = {
     'name': 'VTMB Cloth', 'author': 'VTMB SDK contributors',
-    'version': (0, 10, 3), 'blender': (5, 0, 0),
+    'version': (0, 10, 7), 'blender': (5, 0, 0),
     'location': 'View3D > Sidebar > VTMB Cloth',
     'description': 'Inspect and edit VTMB cloth on the original REF mesh',
     'category': 'Import-Export',
 }
 
 import hashlib
+import json
 import bpy
 from bpy.props import BoolProperty, IntProperty, FloatProperty, PointerProperty, StringProperty, CollectionProperty, EnumProperty
-from bpy_extras.io_utils import ImportHelper, ExportHelper
+from bpy_extras.io_utils import ImportHelper
 from bpy.app.handlers import persistent
 from . import schema, smd, matching, scene_data, attachment, editing, export, pose_proof, export_scene, geometry, roles, generation, regions, workflow_ui
 
@@ -91,6 +92,7 @@ class VTMBSettings(bpy.types.PropertyGroup):
     ui_advanced: BoolProperty(default=False)
     captured_face_count: IntProperty(min=0)
     captured_anchor_count: IntProperty(min=0)
+    captured_boundary_count: IntProperty(min=0)
     captured_object: StringProperty()
     payload: PointerProperty(type=bpy.types.Text)
     source_path: StringProperty(name='Source path')
@@ -123,6 +125,8 @@ class VTMBImport(bpy.types.Operator, ImportHelper):
     def execute(self, context):
         try:
             d = schema.read(self.filepath)
+            schema.require('vtmb_cloth_pending_bind_pose' not in d,
+                           'Export this authored setup from its Blender scene before importing it as VCLOTH')
             # Validate before any scene mutation. Retain every JSON field.
             raw = schema.dumps(d)
             from pathlib import Path
@@ -489,17 +493,21 @@ class VTMBCaptureCloth(bpy.types.Operator):
             text = bpy.data.texts.new('VTMB Cloth: selected surface')
             text.write(raw)
             s.authoring_draft = text
-            s.authoring_anchors = '[]'
             captured = geometry.decode_snapshot(text)
+            boundary = captured['boundary']
+            s.authoring_anchors = json.dumps(boundary)
             s.captured_face_count = len(captured['faces'])
-            s.captured_anchor_count = 0
+            s.captured_boundary_count = s.captured_anchor_count = len(boundary)
             s.captured_object = context.object.name
             s.authoring_mode = 'NEW'
             s.workflow = 'NEW'
         except (ValueError, RuntimeError, KeyError) as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
-        self.report({'INFO'}, 'Surface captured. Select attachment vertices in Edit Mode, then Set Attachment Points.')
+        if boundary:
+            self.report({'INFO'}, f'Surface captured. {len(boundary)} boundary points attached automatically.')
+        else:
+            self.report({'INFO'}, 'Surface captured. Select and set attachment points for this cloth.')
         redraw()
         return {'FINISHED'}
 
@@ -530,7 +538,7 @@ class VTMBCaptureAdditionalCloth(bpy.types.Operator):
             s.authoring_anchors = '[]'
             captured = geometry.decode_snapshot(text)
             s.captured_face_count = len(captured['faces'])
-            s.captured_anchor_count = 0
+            s.captured_boundary_count = s.captured_anchor_count = 0
             s.captured_object = context.object.name
             s.authoring_mode = 'APPEND'
             s.workflow = 'APPEND'
@@ -598,7 +606,7 @@ class VTMBAddClothRegion(bpy.types.Operator):
 class VTMBGeneratorAnchors(bpy.types.Operator):
     bl_idname = 'vtmb_cloth.generator_anchors'
     bl_label = 'Set Attachment Points'
-    bl_description = 'Capture selected cloth vertices as fixed anchors, including every rigid/cloth boundary point'
+    bl_description = 'Set anchors from selected vertices and keep automatic boundary anchors'
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -610,28 +618,26 @@ class VTMBGeneratorAnchors(bpy.types.Operator):
 
     @workflow_ui.selection_action
     def execute(self, context):
-        import json
         try:
             s = context.scene.vtmb_cloth
-            fixed = generation.anchors(s, context.scene)
+            fixed, automatic = generation.anchors(s, context.scene)
             s.authoring_anchors = json.dumps(fixed)
             s.captured_anchor_count = len(fixed)
+            s.captured_boundary_count = automatic
         except (ValueError, RuntimeError, KeyError) as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
-        next_step = 'Add Cloth Region' if s.authoring_mode == 'APPEND' else 'Generate Cloth and choose the bind-pose REF SMD'
+        next_step = 'Add Cloth Region' if s.authoring_mode == 'APPEND' else 'Generate Cloth'
         self.report({'INFO'}, f'{len(fixed)} fixed anchor vertices recorded. Choose {next_step}.')
         redraw()
         return {'FINISHED'}
 
 
-class VTMBGenerateCloth(bpy.types.Operator, ImportHelper):
+class VTMBGenerateCloth(bpy.types.Operator):
     bl_idname = 'vtmb_cloth.generate'
-    bl_label = 'Generate Cloth — Choose Bind-pose REF SMD'
-    bl_description = 'Generate a new setup using captured faces/anchors and the real skeleton from a bind-pose REF SMD'
+    bl_label = 'Generate Cloth'
+    bl_description = 'Generate cloth from the captured faces, anchors and current reference skeleton'
     bl_options = {'REGISTER', 'UNDO'}
-    filename_ext = '.smd'
-    filter_glob: StringProperty(default='*.smd', options={'HIDDEN'})
     strength: FloatProperty(name='Raw spring total strength', default=2.0, min=0.000001)
     bend_ratio: FloatProperty(name='Bending squared rest ratio', default=0.7, min=0.000001, max=1.0)
     time_scale: FloatProperty(name='Raw time-step scale', default=3.0, min=0.000001)
@@ -643,7 +649,7 @@ class VTMBGenerateCloth(bpy.types.Operator, ImportHelper):
 
     def execute(self, context):
         try:
-            d = generation.generate(context, context.scene.vtmb_cloth, self.filepath,
+            d = generation.generate(context, context.scene.vtmb_cloth,
                                     self.strength, self.bend_ratio, self.time_scale)
             context.scene.vtmb_cloth.workflow = 'EDIT'
             invalidate_cache()
@@ -843,7 +849,7 @@ class VTMBCancelAuthoring(bpy.types.Operator):
         s = context.scene.vtmb_cloth
         s.authoring_draft = None
         s.authoring_anchors = '[]'
-        s.captured_face_count = s.captured_anchor_count = 0
+        s.captured_face_count = s.captured_anchor_count = s.captured_boundary_count = 0
         s.captured_object = ''
         self.report({'INFO'}, 'Captured selections discarded. Mesh and loaded cloth data are unchanged.')
         redraw()
@@ -955,37 +961,39 @@ def draw_overlay():
         gpu.state.point_size_set(1)
 
 
-class VTMBExport(bpy.types.Operator, ExportHelper):
+class VTMBExport(bpy.types.Operator):
     bl_idname = 'vtmb_cloth.export_sources'
-    bl_label = 'Export REF + VCLOTH'
-    filename_ext = '.smd'
-    filter_glob: StringProperty(default='*.smd', options={'HIDDEN'})
-    check_existing: BoolProperty(default=False, options={'HIDDEN'})
+    bl_label = 'Export REF SMD + VCLOTH'
+    directory: StringProperty(subtype='DIR_PATH')
+    filter_folder: BoolProperty(default=True, options={'HIDDEN'})
 
     def invoke(self, context, event):
         from pathlib import Path
-        try:
-            d, _ = document(context.scene.vtmb_cloth)
-            self.filepath=str(Path(context.scene.vtmb_cloth.source_path).with_suffix('.smd'))
-        except ValueError as exc:
-            self.report({'ERROR'},str(exc))
-            return {'CANCELLED'}
+        settings=context.scene.vtmb_cloth
+        if settings.source_path:
+            self.directory=str(Path(settings.source_path).parent)
         context.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
 
     def draw(self, context):
-        from pathlib import Path
-        path=Path(self.filepath)
-        self.layout.label(text='Creates a new folder: '+path.stem+'_vtmb_sources')
-        self.layout.label(text='REF + VCLOTH only; QC and animations stay in your project.')
+        self.layout.label(text='Choose a location for the new REF and VCLOTH folder.')
 
     def execute(self, context):
         from pathlib import Path
-        path=Path(self.filepath)
         try:
-            d, _ = document(context.scene.vtmb_cloth)
-            destination=path.parent/(path.stem+'_vtmb_sources')
-            report=export_scene.export_sources(context,destination,path.name,d)
+            settings=context.scene.vtmb_cloth
+            d, _ = document(settings)
+            if not self.directory:
+                raise ValueError('Choose an output directory')
+            if settings.source_path:
+                stem=Path(settings.source_path).stem
+            else:
+                targets=attachment.targets(settings,context.scene)
+                if len(targets)!=1:
+                    raise ValueError('Attach one unsplit REF before exporting')
+                stem=bpy.path.clean_name(targets[0].name)
+            destination=Path(self.directory)/(stem+'_vtmb_sources')
+            report=export_scene.export_sources(context,destination,stem+'.smd',d)
         except (ValueError, RuntimeError, OSError, KeyError) as exc:
             self.report({'ERROR'},str(exc))
             return {'CANCELLED'}
@@ -995,10 +1003,29 @@ class VTMBExport(bpy.types.Operator, ExportHelper):
         return {'FINISHED'}
 
 
+class VTMBExportSidecar(bpy.types.Operator, ImportHelper):
+    bl_idname = 'vtmb_cloth.export_sidecar'
+    bl_label = 'Export VCLOTH for Existing REF SMD'
+    bl_description = 'Validate and export VCLOTH for the exact REF SMD used by your QC'
+    filename_ext = '.smd'
+    filter_glob: StringProperty(default='*.smd', options={'HIDDEN'})
+
+    def execute(self, context):
+        try:
+            d, _ = document(context.scene.vtmb_cloth)
+            destination=export_scene.export_sidecar(context,self.filepath,d)
+        except (ValueError, RuntimeError, OSError, KeyError) as exc:
+            self.report({'ERROR'},str(exc))
+            return {'CANCELLED'}
+        self.report({'INFO'},'Validated VCLOTH exported to '+str(destination))
+        return {'FINISHED'}
+
+
 _classes = (VTMBTarget, VTMBSettings, VTMBImport, VTMBClear, VTMBRefresh, VTMBAttach,
             VTMBDetach, VTMBValidate, VTMBSelect, VTMBEditSpring, VTMBEditSpringBatch,
             VTMBCaptureCloth, VTMBCaptureAdditionalCloth, VTMBAddClothRegion, VTMBGeneratorAnchors, VTMBGenerateCloth,
-            VTMBSetNodeRole, VTMBGeometryBegin, VTMBGeometryUpdate, VTMBGeometryRestore, VTMBExport, VTMBCancelAuthoring, VTMBFinishSelection, VTMBPanel)
+            VTMBSetNodeRole, VTMBGeometryBegin, VTMBGeometryUpdate, VTMBGeometryRestore, VTMBExport,
+            VTMBExportSidecar, VTMBCancelAuthoring, VTMBFinishSelection, VTMBPanel)
 
 
 def register():

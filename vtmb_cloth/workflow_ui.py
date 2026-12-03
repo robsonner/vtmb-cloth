@@ -97,13 +97,21 @@ def draw_authoring(layout, context, s, append):
     box.operator(capture, text='Change Surface (resets attachment points)')
     anchors = s.authoring_anchors != '[]'
     box.separator()
-    box.label(text='2. Select attachment points', icon='CHECKMARK' if anchors else 'VERTEXSEL')
-    box.label(text='Select vertices that follow the character.')
-    box.label(text='The remaining cloth vertices can move.')
-    if anchors and s.captured_anchor_count:
-        box.label(text=f'{s.captured_anchor_count} attachment points recorded')
-    box.operator('vtmb_cloth.generator_anchors',
-                 text='Change Attachment Points' if anchors else 'Set Attachment Points')
+    box.label(text='2. Attachment points', icon='CHECKMARK' if anchors else 'VERTEXSEL')
+    if not append:
+        box.label(text=f'{s.captured_boundary_count} automatic anchors')
+    if s.captured_boundary_count:
+        manual = s.captured_anchor_count - s.captured_boundary_count
+        box.label(text=f'{manual} additional anchors')
+        box.operator('vtmb_cloth.generator_anchors',
+                     text='Change Additional Attachment Points' if manual else 'Add Attachment Points')
+    else:
+        if anchors:
+            box.label(text=f'{s.captured_anchor_count} attachment points recorded')
+        else:
+            box.label(text='Select vertices that follow the character.')
+        box.operator('vtmb_cloth.generator_anchors',
+                     text='Change Attachment Points' if anchors else 'Set Attachment Points')
     if anchors:
         box.separator()
         box.label(text='3. Generate cloth')
@@ -116,7 +124,7 @@ def draw_authoring(layout, context, s, append):
         row = box.row()
         row.enabled = context.mode == 'OBJECT'
         row.operator('vtmb_cloth.add_region' if append else 'vtmb_cloth.generate',
-                     text='Generate Added Cloth' if append else 'Generate Cloth - Choose REF SMD')
+                     text='Generate Added Cloth' if append else 'Generate Cloth')
     box.separator()
     box.operator('vtmb_cloth.cancel_authoring', text='Cancel Creation')
 
@@ -196,9 +204,10 @@ def draw_panel(layout, context, api):
             box.operator('vtmb_cloth.finish_selection', text='Finish Editing')
         if s.geometry_session is not None:
             box.label(text='Apply or restore shape changes before export.')
-        row = box.row()
-        row.enabled = context.mode == 'OBJECT' and s.geometry_session is None
-        row.operator('vtmb_cloth.export_sources', text='Export REF + VCLOTH', icon='EXPORT')
+        actions = box.column()
+        actions.enabled = context.mode == 'OBJECT' and s.geometry_session is None
+        actions.operator('vtmb_cloth.export_sources', icon='EXPORT')
+        actions.operator('vtmb_cloth.export_sidecar')
     if d is None:
         return
     box = fold(layout, s, 'ui_display', 'Viewport Display')

@@ -1,6 +1,8 @@
 """Selected-SMD rest proof through the installed public import operator."""
 import uuid
 import math
+import hashlib
+import json
 from pathlib import Path
 import bpy
 from . import export, matching, smd
@@ -13,7 +15,12 @@ def signature(rig):
             for b in rig.data.bones}
 
 
-def validate_signature(actual, expected):
+def rest_digest(rig):
+    raw=json.dumps(signature(rig),sort_keys=True,separators=(',', ':'),allow_nan=False)
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+
+
+def validate_signature(actual, expected, *, reconstructed=False):
     """Allow float32 import roundoff, retaining exact hierarchy and bone options.
 
     Source Tools' QC import can rebuild the armature for additional SMD inputs,
@@ -23,7 +30,10 @@ def validate_signature(actual, expected):
     budget, not permission to rebind or reposition the skeleton.
     """
     require(actual.keys()==expected.keys(), 'Reference skeleton bone names differ from selected REF SMD')
-    epsilon=64*(2**-23)
+    # Reconstructed controls round the stored pose to six decimals before
+    # import. Blender can amplify that roundoff when adjusting short bone tails.
+    epsilon=(256 if reconstructed else 64)*(2**-23)
+    reference_label='stored bind pose' if reconstructed else 'selected REF SMD'
     for name in sorted(expected):
         a,b=actual[name],expected[name]
         require(a[0]==b[0], f'Reference skeleton hierarchy differs on {name}')
@@ -35,8 +45,9 @@ def validate_signature(actual, expected):
         for i,(x,y) in enumerate(zip(am,bm)):
             scale=position_scale if i in (3,7,11) else max(1,abs(x),abs(y))
             require(abs(x-y)<=epsilon*scale,
-                    f'Reference skeleton differs from selected REF SMD on {name} '
-                    f'({"position" if i in (3,7,11) else "rotation/scale"}); output withheld')
+                    f'Reference skeleton differs from {reference_label} on {name} '
+                    f'({"position" if i in (3,7,11) else "rotation/scale"}, '
+                    f'matrix entry {i}: difference {abs(x-y):.8g}, bound {epsilon*scale:.8g}); output withheld')
 
 
 def control_signature(context,path):
@@ -63,6 +74,13 @@ def control_signature(context,path):
                     collection.remove(item,do_unlink=True) if name=='objects' else collection.remove(item)
 
 
+def validate_rig(rig):
+    require(all(abs(rig.matrix_world[i][j]-(1 if i==j else 0))<=1e-7 for i in range(4) for j in range(4)),
+            'Reference armature must have unchanged model-space transforms')
+    require(not rig.constraints and all(not b.constraints for b in rig.pose.bones),
+            'Export does not support armature constraints')
+
+
 def prove(context, rig, reference_path, document, stage, source_document=None, verify_reference_geometry=True):
     """Prove an unedited live rig; no artist armature is replaced or changed.
 
@@ -77,27 +95,27 @@ def prove(context, rig, reference_path, document, stage, source_document=None, v
     source_document = document if source_document is None else source_document
     require(source_document['reference']['bones'] == document['reference']['bones'],
             'Geometry editing changed the reference skeleton')
-    # New authoring has no original cloth geometry to match. Its caller must
-    # validate the owned generated mesh separately and retain its reference
-    # file hash/live rest signature. Imported VCLOTH always keeps this check.
     if verify_reference_geometry:
         matching.resolve_candidates(source_document,matching.candidates(source_document,source['faces'],matching.compatible))
-    require(all(abs(rig.matrix_world[i][j]-(1 if i==j else 0))<=1e-7 for i in range(4) for j in range(4)),
-            'Reference armature must have unchanged model-space transforms')
-    require(not rig.constraints and all(not b.constraints for b in rig.pose.bones),
-            'Unchanged export does not support added armature constraints')
+    prove_live(context,rig,source,stage)
+    source['_proof_context']='REF SMD'
+    return source
+
+
+def prove_live(context, rig, source, stage, *, reconstructed=False):
+    """Compare the live rest rig with a disposable import of a reference pose."""
+    validate_rig(rig)
     before=signature(rig)
     lines=['version 1','nodes']
     for i,b in source['bones'].items():
         require('"' not in b['name'] and '\n' not in b['name'],'Invalid reference bone name')
         lines.append(f'{i} "{b["name"]}" {b["parent"]}')
     lines+=['end','skeleton','time 0']
+    precision='.6f' if reconstructed else '.17g'
     for i,values in source['pose'].items():
-        lines.append(str(i)+' '+' '.join(format(v,'.17g') for v in values))
+        lines.append(str(i)+' '+' '.join(format(v,precision) for v in values))
     lines+=['end','']
     path=Path(stage)/('pose-proof-'+uuid.uuid4().hex+'.smd')
     path.write_text('\n'.join(lines),encoding='utf-8')
-    validate_signature(before,control_signature(context,path))
-    source['_proof_context']='REF SMD'
+    validate_signature(before,control_signature(context,path),reconstructed=reconstructed)
     require(signature(rig)==before,'Reference skeleton changed during pose proof')
-    return source

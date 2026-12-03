@@ -7,9 +7,7 @@ import hashlib
 import copy
 import json
 import math
-import tempfile
 from collections import defaultdict
-from pathlib import Path
 from . import attachment, editing, geometry, pose_proof, roles, scene_data, schema, smd
 from .schema import require
 
@@ -90,11 +88,20 @@ def draft(settings, scene):
 def anchors(settings, scene):
     saved, obj, _, _ = draft(settings, scene)
     point_set = set(saved['points'])
-    selected = sorted(v.index for v in obj.data.vertices if v.select and v.index in point_set)
-    require(selected and len(selected) < len(saved['points']), 'Select some, but not all, cloth points as anchors')
-    missing = set(saved['boundary']) - set(selected)
-    require(not missing, f'Include all rigid/cloth boundary points in the anchors; {len(missing)} are missing')
-    return selected
+    boundary = set(saved['boundary'])
+    selected = {v.index for v in obj.data.vertices if v.select and v.index in point_set}
+    if saved.get('operation') == 'APPEND':
+        require(boundary <= selected, 'Include all rigid/cloth boundary points in the anchors')
+        validate_anchors(selected, point_set)
+        return sorted(selected), 0
+    fixed = boundary | selected
+    validate_anchors(fixed, point_set)
+    return sorted(fixed), len(boundary)
+
+
+def validate_anchors(fixed, points):
+    require(fixed, 'Select at least one attachment point for the cloth')
+    require(fixed < points, 'Leave at least one cloth vertex free to move')
 
 
 def bones_from_reference(reference):
@@ -102,12 +109,25 @@ def bones_from_reference(reference):
     bones = []
     for old, new in ids.items():
         bone, pose = reference['bones'][old], reference['pose'][old]
-        x, y, z = [v/2 for v in pose[3:]]
-        sx, sy, sz, cx, cy, cz = math.sin(x), math.sin(y), math.sin(z), math.cos(x), math.cos(y), math.cos(z)
         bones.append({'id': new, 'name': bone['name'], 'parent': ids[bone['parent']] if bone['parent'] != -1 else -1,
                       'position': list(pose[:3]),
-                      'rotation_xyzw': [sx*cy*cz-cx*sy*sz, cx*sy*cz+sx*cy*sz,
-                                        cx*cy*sz-sx*sy*cz, cx*cy*cz+sx*sy*sz]})
+                      'rotation_xyzw': smd.rotation_xyzw(pose[3:])})
+    return bones
+
+
+def bones_from_rig(rig):
+    """Store Blender-local rest transforms for the editable scene document."""
+    ids = {bone.name: i for i, bone in enumerate(rig.data.bones)}
+    bones = []
+    for bone in rig.data.bones:
+        rest = bone.matrix_local
+        if bone.parent:
+            rest = bone.parent.matrix_local.inverted() @ rest
+        q = rest.to_quaternion()
+        bones.append({'id': ids[bone.name], 'name': bone.name,
+                      'parent': ids[bone.parent.name] if bone.parent else -1,
+                      'position': list(rest.to_translation()),
+                      'rotation_xyzw': [q.x, q.y, q.z, q.w]})
     return bones
 
 
@@ -115,7 +135,7 @@ def weights(corner, bone_ids):
     merged = defaultdict(float)
     for name, weight in corner['skinning']:
         if weight > 0:
-            require(name in bone_ids, f'Weighted bone {name} is missing from the chosen REF SMD')
+            require(name in bone_ids, f'Weighted bone {name} is missing from the REF skeleton')
             merged[bone_ids[name]] += weight
     require(0 < len(merged) <= 3, 'Every REF point needs 1–3 real bone influences; no pruning is performed')
     total = sum(merged.values())
@@ -291,35 +311,20 @@ def build(faces, topology, selected_faces, fixed_points, reference, reference_na
     return document
 
 
-def generate(context, settings, reference_path, strength, bend_ratio, time_scale):
+def generate(context, settings, strength, bend_ratio, time_scale):
     saved, obj, faces, topology = draft(settings, context.scene)
     require(saved.get('operation') != 'APPEND', 'Use Add Cloth Region to preserve the loaded cloth')
-    fixed = json.loads(settings.authoring_anchors)
-    require(fixed, 'Set Generator Anchors before generation')
-    require(set(saved['boundary']) <= set(fixed), 'Rigid/cloth boundary points must be fixed')
-    path = Path(reference_path).resolve()
-    reference_bytes = path.read_bytes()
-    reference = smd.loads(reference_bytes.decode('utf-8-sig'))
-    document = build(faces, topology, saved['faces'], fixed, reference, path.name, strength, bend_ratio, time_scale)
+    fixed = sorted(set(json.loads(settings.authoring_anchors)) | set(saved['boundary']))
+    validate_anchors(set(fixed), set(saved['points']))
     obj_name = obj.name
-    rig_name = obj.modifiers[0].object.name
-    selected = [o.name for o in context.selected_objects]
-    active = context.view_layer.objects.active.name if context.view_layer.objects.active else None
-    try:
-        with tempfile.TemporaryDirectory(prefix='vtmb-cloth-generation-') as stage:
-            pose_proof.prove(context, obj.modifiers[0].object, path, document, stage,
-                             verify_reference_geometry=False)
-    finally:
-        for current in context.view_layer.objects:
-            current.select_set(current.name in selected)
-        context.view_layer.objects.active = context.view_layer.objects.get(active) if active else None
-    # Control imports may remap RNA; verify the captured state again by name.
-    settings = context.scene.vtmb_cloth
-    saved, obj, _, _ = draft(settings, context.scene)
-    require(path.read_bytes() == reference_bytes, 'The bind-pose REF SMD changed during generation; try again')
+    rig = obj.modifiers[0].object
+    pose_proof.validate_rig(rig)
+    document = build(faces, topology, saved['faces'], fixed, None, obj_name,
+                     strength, bend_ratio, time_scale, reference_bones=bones_from_rig(rig))
+    document['vtmb_cloth_pending_bind_pose'] = pose_proof.rest_digest(rig)
     import bpy
     backup = obj.data.copy()
-    payload = proof = None
+    payload = None
     old_state = (settings.source_path, settings.source_hash, settings.edit_log, settings.node, settings.spring)
     try:
         # Explicit authoring projection: retain chosen canonical corner normals,
@@ -333,12 +338,8 @@ def generate(context, settings, reference_path, strength, bend_ratio, time_scale
         attachment.attach(settings, context.scene, document, [obj])
         payload = bpy.data.texts.new('VTMB Cloth: generated setup')
         payload.write(schema.dumps(document))
-        proof = bpy.data.texts.new('VTMB Cloth: generated reference proof')
-        proof.write(json.dumps({'version': 1, 'reference_path': str(path),
-                                'sha256': hashlib.sha256(reference_bytes).hexdigest(),
-                                'rig': rig_name, 'rest': pose_proof.signature(bpy.data.objects[rig_name])}, indent=2))
-        settings.payload, settings.generated_proof = payload, proof
-        settings.source_path, settings.source_hash = str(path), hashlib.sha256(reference_bytes).hexdigest()
+        settings.payload = payload
+        settings.source_path = settings.source_hash = ''
         settings.edit_log = json.dumps([{'type': 'generate_cloth', 'cloth_faces': len(saved['faces']),
             'fixed_points': fixed, 'parameters': document['vtmb_cloth_authoring']}], allow_nan=False)
         settings.node = settings.spring = 0
@@ -353,9 +354,8 @@ def generate(context, settings, reference_path, strength, bend_ratio, time_scale
             if failed.users == 0:
                 bpy.data.meshes.remove(failed)
         settings.source_path, settings.source_hash, settings.edit_log, settings.node, settings.spring = old_state
-        for text in (payload, proof):
-            if text is not None:
-                bpy.data.texts.remove(text)
+        if payload is not None:
+            bpy.data.texts.remove(payload)
         raise
     bpy.data.meshes.remove(backup)
     settings.authoring_draft = None

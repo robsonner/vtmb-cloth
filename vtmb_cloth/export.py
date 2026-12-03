@@ -135,20 +135,106 @@ def validate_pose(document, actual):
                 f'Export changed reference translation: {name}')
 
 
-def adapt(document, raw_text, snapshots, reference_name, original_reference):
+def canonical_pose(document):
+    """Recover equivalent full-precision SMD angles from the stored bind pose."""
+    bones, pose = {}, {}
+    for bone in document['reference']['bones']:
+        index=bone['id']
+        bones[index]={'name':bone['name'], 'parent':bone['parent']}
+        q=bone['rotation_xyzw']
+        length=math.hypot(*q)
+        require(length>0,'Reference rotation has a zero quaternion')
+        matrix=_matrix_quaternion([v/length for v in q])
+        horizontal=math.hypot(matrix[0][0],matrix[1][0])
+        y=math.atan2(-matrix[2][0],horizontal)
+        if horizontal>1e-12:
+            x=math.atan2(matrix[2][1],matrix[2][2])
+            z=math.atan2(matrix[1][0],matrix[0][0])
+        else:
+            x=math.atan2(-matrix[1][2],matrix[1][1])
+            z=0.0
+        pose[index]=[*bone['position'],x,y,z]
+    return {'bones':bones,'pose':pose}
+
+
+def finalize_bind_pose(document, reference):
+    """Use SMD pose values while retaining the authored VCLOTH bone IDs."""
+    result = dict(document)
+    result.pop('vtmb_cloth_pending_bind_pose')
+    bones = copy.deepcopy(document['reference']['bones'])
+    result['reference'] = dict(document['reference'], bones=bones)
+    actual = reference['bones']
+    ids = {bone['name']: index for index, bone in actual.items()}
+    require(ids.keys() == {bone['name'] for bone in bones}, 'SMD bone names differ from the authored REF')
+    names = {bone['id']: bone['name'] for bone in bones}
+    for bone in bones:
+        index = ids[bone['name']]
+        parent = actual[index]['parent']
+        parent_name = actual[parent]['name'] if parent != -1 else None
+        require(names.get(bone['parent']) == parent_name,
+                f'SMD hierarchy differs on {bone["name"]}')
+        pose = reference['pose'][index]
+        bone['position'] = list(pose[:3])
+        bone['rotation_xyzw'] = smd.rotation_xyzw(pose[3:])
+    return result
+
+
+def match_existing(document, reference):
+    """Prove complete corner identity against a REF that will remain on disk."""
+    def compiler_key(corner):
+        def quantize(value):
+            scaled=value*1000000.0
+            return math.floor(scaled+0.5) if scaled>=0 else math.ceil(scaled-0.5)
+
+        values=tuple(quantize(v) for field in ('position','normal','uv') for v in corner[field])
+        weights=defaultdict(float)
+        for name,weight in corner['skinning']:
+            if weight>0:
+                weights[name]+=weight
+        total=sum(weights.values())
+        return values,tuple((name,quantize(weight/total)) for name,weight in sorted(weights.items()))
+
+    options=matching.candidates(document,reference['faces'],matching.compatible)
+    mapped=matching.resolve_candidates(document,options)
+    names={b['id']:b['name'] for b in document['reference']['bones']}
+    vertices=document['reference']['vertices']
+    keys={v['id']:compiler_key(dict(v['exported'],skinning=[(names[i],w) for i,w in v['exported']['skinning']]))
+          for v in vertices if v['exported'] is not None}
+    signatures=matching.retained_signatures(document)
+    # The compiler groups quantized corners without winding. Also rule out
+    # conflicting identities in those groups before accepting this file.
+    identities={}
+    for face in document['reference']['triangles']:
+        ids=face['vertices']
+        face_key=(face['material'],tuple(sorted(keys[i] for i in ids)))
+        for i in ids:
+            key=(face_key,keys[i])
+            require(identities.setdefault(key,signatures[i])==signatures[i],
+                    'Existing REF contains indistinguishable corners with conflicting cloth identities')
+    for face,ids in zip(reference['faces'],mapped):
+        require(all(compiler_key(corner)==keys[i] for corner,i in zip(face['corners'],ids)),
+                'Existing REF corner values differ at compiler precision')
+    # VCLOTH IDs are internal. The compiler maps corners and bones by identity,
+    # so SMD record order and numeric bone IDs never replace simulation IDs.
+    return schema.dumps(document)
+
+
+def adapt(document, raw_text, snapshots, reference_name, original_reference=None):
     """Replay canonical positions/UVs/normals/weights after provenance proof.
 
     Actual file order and bone numbering remain authoritative. Positions/UVs
     must equal canonical values or their exact six-decimal SMD conversion;
     replay canonical precision only after observed corner provenance proof.
-    The caller proves the live rig matches a control import of original_reference;
-    preserve that source pose rather than exporter armature/Euler roundoff.
-    Simulation/reference tables remain unchanged except the relative REF filename.
+    A new setup takes its bind pose from this SMD. A saved reference pose can
+    instead be supplied by the caller after proving it against the live rig.
     Caller supplies snapshots observed during its own controlled exporter run.
     """
     actual=smd.loads(raw_text)
     require(isinstance(reference_name,str) and reference_name and not any(c in reference_name for c in ('/','\\','\n','\r','\x00')),
             'REF output must be a relative filename without directories')
+    if original_reference is None:
+        document=finalize_bind_pose(document,actual)
+        original_reference=actual
     validate_pose(document,original_reference)
     source_names={b['name']:i for i,b in original_reference['bones'].items()}
     actual_names={b['name']:i for i,b in actual['bones'].items()}
