@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Experimental fixed/free authoring on an existing cloth graph.
 
 Distance-based mobility and collision neighborhoods are explicit project

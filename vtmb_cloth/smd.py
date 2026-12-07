@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Strict dependency-free reader for actual reference SMD v1 output."""
 import math
 import shlex

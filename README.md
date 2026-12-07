@@ -1,4 +1,4 @@
-# VTMB Cloth for Blender - 0.10.7
+# VTMB Cloth for Blender - 0.10.4
 
 Tools for inspecting, editing and creating Vampire: The Masquerade – Bloodlines
 cloth on the original render mesh and real skeleton. Supports shape edits,
@@ -10,9 +10,18 @@ Current development checkpoint; a fully validated 1.0 release is not claimed.
 Development is concluded for now. Manual workflow results exist, while the
 broader final regression series remains deferred.
 
+## License
+
+The add-on source code is licensed under the GNU General Public License,
+version 3 or (at your option) any later version (`GPL-3.0-or-later`).
+See [LICENSE](LICENSE) for the full terms. Copyright and authorship are retained
+by the respective contributors. The software is provided without warranty.
+This license grant does not cover third-party game assets shown in tutorial
+screenshots or supplied by users; their respective rights remain unchanged.
+
 ## Install
 
-Enable Blender Source Tools, then install `vtmb_cloth-0.10.7.zip` using Blender
+Enable Blender Source Tools, then install `vtmb_cloth-0.10.4.zip` using Blender
 **Preferences > Add-ons > Install from Disk** and enable **VTMB Cloth**.
 Restart Blender after upgrading. Open **3D View > N sidebar > VTMB Cloth**.
 
@@ -42,6 +51,7 @@ the loaded simulation. **Cancel Creation** discards captured selections only.
 
 ## Read before editing
 
+- [Tutorial: add a simulated dress to an existing VTMB model](docs/tutorial-add-cloth-physics.md)
 - [Full user guide: installation, all workflows, export and troubleshooting](vtmb_cloth/README.md)
 - [Capsules: placement, bone weights, materials and separate export](vtmb_cloth/CAPSULES.md)
 
@@ -68,28 +78,30 @@ python tools/package_blender_vcloth.py
 ```
 
 Packaging parses Python syntax and includes the package documentation; it does
-not execute Blender, compiler or game tests. The packaged version is 0.10.7.
+not execute Blender, compiler or game tests. The packaged version is 0.10.4.
 
-### 0.10.7 scene-based generation
+## Changes in 0.10.4
+
+### Scene-based generation
 
 **Generate Cloth** builds the simulation from the Blender mesh and rest rig.
 **Export REF SMD + VCLOTH** uses one Source Tools export and writes its bind
 pose into both files. An existing REF selected for sidecar-only export still
 undergoes an independent pose and geometry check.
 
-### 0.10.6 temporary REF pose proof
+### Temporary REF pose proof
 
 New cloth generation allows six-decimal SMD roundoff in its temporary
 Source Tools export and control import. The tighter pose check for a
 user-selected existing REF remains in effect.
 
-### 0.10.5 automatic boundary anchors
+### Automatic boundary anchors
 
 **Create New Cloth** fixes every point shared by the captured cloth and
 rigid faces. Select additional anchors if needed. An isolated cloth surface
 still needs manually selected attachment points.
 
-### 0.10.4 export modes
+### Export modes
 
 **Generate Cloth** uses the active REF and its real skeleton through a temporary
 Source Tools export. For a new source pair, choose the output directory.
@@ -97,6 +109,8 @@ To keep a specific REF SMD, select it with **Export VCLOTH for Existing REF
 SMD**. The sidecar is written only after the REF passes the geometry, skinning
 and rest-pose checks.
 See the full user guide for supported workflows and validation limits.
+
+## Earlier versions
 
 ### 0.10.3 metadata cleanup
 

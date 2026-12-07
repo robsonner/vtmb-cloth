@@ -1,4 +1,4 @@
-# VTMB Cloth - Blender add-on 0.10.7
+# VTMB Cloth - Blender add-on 0.10.4
 
 Create and edit cloth for Vampire: The Masquerade – Bloodlines on the existing
 render mesh and real skeleton. The add-on reads and writes the project's
@@ -7,6 +7,15 @@ It does not create a second cloth mesh, artificial bones or a Blender solver.
 
 This is the current development checkpoint, not a fully validated 1.0 release.
 Development is concluded for now; broader regression testing remains deferred.
+
+## License
+
+The add-on source code is licensed under the GNU General Public License,
+version 3 or (at your option) any later version (`GPL-3.0-or-later`).
+The installable ZIP includes the full terms in `LICENSE`. Copyright and
+authorship are retained by the respective contributors. The software is
+provided without warranty. This license grant does not cover third-party
+game assets shown in screenshots or supplied by users.
 
 ## Requirements and installation
 
@@ -19,7 +28,7 @@ Development is concluded for now; broader regression testing remains deferred.
 - A complete source project: QC, REF, real skeleton, materials/UVs and associated
   animations/physics/capsules. Existing cloth additionally needs its `.vcloth`.
 
-Install `vtmb_cloth-0.10.7.zip` using Blender **Preferences > Add-ons > Install
+Install `vtmb_cloth-0.10.4.zip` using Blender **Preferences > Add-ons > Install
 from Disk** (in the Add-ons menu), then enable **VTMB Cloth**. Restart Blender
 after upgrading. Open the 3D View sidebar with **N**, then select **VTMB Cloth**.
 Install the ZIP, not the individual Python files. The package does not include

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Owned, explicitly validated corner provenance on existing REF meshes."""
 import hashlib
 import json

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Read original mesh corners, never evaluated animation geometry."""
 from .schema import require
 from . import matching

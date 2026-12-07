@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Conservative triangle/corner matching, independent of Blender and Source Tools."""
 import struct
 import json

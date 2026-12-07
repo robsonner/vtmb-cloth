@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Selected-SMD rest proof through the installed public import operator."""
 import uuid
 import math

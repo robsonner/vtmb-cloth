@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Owned SMD adapter using captured exporter corner provenance.
 
 This module never loads Blender or guesses identities from face order. The

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Experimental raw spring coefficient edits; no geometry/topology synthesis."""
 import copy
 import struct

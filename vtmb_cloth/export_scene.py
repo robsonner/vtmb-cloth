@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Controlled public-operator SMD export with observed corner provenance."""
 import hashlib
 import json

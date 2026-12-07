@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Preserving union of an existing cloth instance and a new disconnected region."""
 import copy
 import hashlib

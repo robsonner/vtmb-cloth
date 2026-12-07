@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Generate v1 simulation data from an explicit surface on the original REF.
 
 All generation choices are project authoring policies, not stock recovery.

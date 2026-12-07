@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Dependency-free, preserving VCLOTH v1 reader. No Blender imports."""
 import json
 import math

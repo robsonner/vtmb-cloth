@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Guided workflow presentation and explicit Edit Mode selection actions."""
 from functools import wraps
 import bpy

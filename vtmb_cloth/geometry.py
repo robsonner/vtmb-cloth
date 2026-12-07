@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Explicit position-only authoring on an owned, unsplit REF.
 
 Rest-length ratios and tangent magnitudes are preserved as an authoring policy,

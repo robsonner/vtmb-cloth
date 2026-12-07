@@ -1,7 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """VTMB Cloth file inspector; independent of Blender Source Tools."""
 bl_info = {
     'name': 'VTMB Cloth', 'author': 'VTMB SDK contributors',
-    'version': (0, 10, 7), 'blender': (5, 0, 0),
+    'version': (0, 10, 4), 'blender': (5, 0, 0),
     'location': 'View3D > Sidebar > VTMB Cloth',
     'description': 'Inspect and edit VTMB cloth on the original REF mesh',
     'category': 'Import-Export',
